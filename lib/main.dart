@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
@@ -44,11 +45,15 @@ class Flashcard {
   String topicId;
   String question;
   String answer;
+  bool isKnown;
+  String lastReviewed;
   Flashcard(
       {required this.id,
       required this.topicId,
       required this.question,
-      required this.answer});
+      required this.answer,
+      this.isKnown = false,
+      this.lastReviewed = ''});
 }
 
 class Question {
@@ -75,14 +80,12 @@ class TestModel {
       required this.examId,
       required this.title,
       required this.questions});
-
   Map<String, dynamic> toMap() => {
         'id': id,
         'examId': examId,
         'title': title,
         'questionsJson': jsonEncode(questions.map((q) => q.toJson()).toList())
       };
-
   factory TestModel.fromMap(Map<String, dynamic> map) => TestModel(
       id: map['id'],
       examId: map['examId'],
@@ -92,8 +95,24 @@ class TestModel {
           .toList());
 }
 
+class PlanTask {
+  String id;
+  String examId;
+  String taskDate;
+  String type;
+  String content;
+  bool isDone;
+  PlanTask(
+      {required this.id,
+      required this.examId,
+      required this.taskDate,
+      required this.type,
+      required this.content,
+      this.isDone = false});
+}
+
 // ==========================================
-// СЕРВИС ХРАНИЛИЩА (SQLite)
+// СЕРВИС ХРАНИЛИЩА
 // ==========================================
 class StorageService {
   static Future<List<Exam>> loadExams() async {
@@ -147,7 +166,9 @@ class StorageService {
             id: e['id'],
             topicId: e['topicId'],
             question: e['question'],
-            answer: e['answer']))
+            answer: e['answer'],
+            isKnown: e['isKnown'] == 1,
+            lastReviewed: e['lastReviewed'] ?? ''))
         .toList();
   }
 
@@ -156,7 +177,9 @@ class StorageService {
       'id': card.id,
       'topicId': card.topicId,
       'question': card.question,
-      'answer': card.answer
+      'answer': card.answer,
+      'isKnown': card.isKnown ? 1 : 0,
+      'lastReviewed': card.lastReviewed
     });
   }
 
@@ -167,6 +190,37 @@ class StorageService {
 
   static Future<void> saveTest(TestModel test) async {
     await DatabaseHelper.instance.insertTest(test.toMap());
+  }
+
+  static Future<List<PlanTask>> loadPlan() async {
+    final data = await DatabaseHelper.instance.getPlanTasks();
+    return data
+        .map((e) => PlanTask(
+            id: e['id'],
+            examId: e['examId'],
+            taskDate: e['taskDate'],
+            type: e['type'],
+            content: e['content'],
+            isDone: e['isDone'] == 1))
+        .toList();
+  }
+
+  static Future<void> savePlan(List<PlanTask> tasks) async {
+    await DatabaseHelper.instance.clearPlan();
+    for (var task in tasks) {
+      await DatabaseHelper.instance.insertPlanTask({
+        'id': task.id,
+        'examId': task.examId,
+        'taskDate': task.taskDate,
+        'type': task.type,
+        'content': task.content,
+        'isDone': task.isDone ? 1 : 0
+      });
+    }
+  }
+
+  static Future<void> updateTaskStatus(String id, bool isDone) async {
+    await DatabaseHelper.instance.updatePlanTaskStatus(id, isDone);
   }
 
   static Future<void> clearAll() async =>
@@ -209,6 +263,7 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> {
   List<Topic> topics = [];
   List<Flashcard> cards = [];
   List<TestModel> tests = [];
+  List<PlanTask> plan = [];
 
   @override
   void initState() {
@@ -221,11 +276,13 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> {
     final t = await StorageService.loadTopics();
     final c = await StorageService.loadCards();
     final ts = await StorageService.loadTests();
+    final p = await StorageService.loadPlan();
     setState(() {
       exams = e;
       topics = t;
       cards = c;
       tests = ts;
+      plan = p;
     });
   }
 
@@ -234,9 +291,17 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> {
     Navigator.pop(context);
   }
 
+  // РАБОЧИЙ ВЫХОД ИЗ ПРИЛОЖЕНИЯ
   void _exitApp() {
-    Navigator.pop(context);
-    SystemNavigator.pop();
+    if (Platform.isWindows ||
+        Platform.isLinux ||
+        Platform.isMacOS ||
+        Platform.isAndroid ||
+        Platform.isIOS) {
+      exit(0);
+    } else {
+      SystemNavigator.pop();
+    }
   }
 
   @override
@@ -251,7 +316,11 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> {
     ];
     final screens = [
       TodayScreen(
-          exams: exams, topics: topics, cards: cards, onReload: _loadData),
+          exams: exams,
+          topics: topics,
+          cards: cards,
+          plan: plan,
+          onReload: _loadData),
       ExamsScreen(exams: exams, topics: topics, onReload: _loadData),
       CardsScreen(
           cards: cards, topics: topics, exams: exams, onReload: _loadData),
@@ -320,72 +389,105 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> {
 }
 
 // ==========================================
-// ЭКРАН 1: СЕГОДНЯ
+// ЭКРАН 1: СЕГОДНЯ (УМНЫЙ ПЛАН)
 // ==========================================
 class TodayScreen extends StatefulWidget {
   final List<Exam> exams;
   final List<Topic> topics;
   final List<Flashcard> cards;
+  final List<PlanTask> plan;
   final VoidCallback onReload;
   const TodayScreen(
       {super.key,
       required this.exams,
       required this.topics,
       required this.cards,
+      required this.plan,
       required this.onReload});
   @override
   State<TodayScreen> createState() => _TodayScreenState();
 }
 
 class _TodayScreenState extends State<TodayScreen> {
-  List<String> _planTasks = [];
-  bool _isGenerated = false;
+  late List<PlanTask> _localPlan;
+  final String _todayStr = DateFormat('yyyy-MM-dd').format(DateTime.now());
 
-  void _generatePlan() {
+  @override
+  void initState() {
+    super.initState();
+    _localPlan = widget.plan;
+  }
+
+  void _generatePlan() async {
     if (widget.exams.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-          content: Text('Сначала создайте хотя бы один экзамен!')));
+      ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Сначала создайте экзамен!')));
       return;
     }
-    List<String> tasks = [];
+
+    List<PlanTask> newTasks = [];
+    final today = DateTime.now();
+
     for (var exam in widget.exams) {
-      final daysLeft = exam.date.difference(DateTime.now()).inDays;
+      if (exam.date.isBefore(today)) continue;
       final examTopics =
           widget.topics.where((t) => t.examId == exam.id).toList();
-      if (examTopics.isEmpty) {
-        tasks.add('Добавить темы для экзамена "${exam.subject}"');
-        continue;
-      }
+      if (examTopics.isEmpty) continue;
+
       examTopics.sort((a, b) =>
           (b.importance + b.difficulty).compareTo(a.importance + a.difficulty));
-      int topicsPerDay = daysLeft > 7 ? 2 : 1;
-      for (int i = 0; i < topicsPerDay && i < examTopics.length; i++) {
-        tasks.add('[${exam.subject}] Повторить тему: "${examTopics[i].title}"');
-      }
-      if (examTopics.isNotEmpty) {
-        tasks.add(
-            '[${exam.subject}] Пройти тест по теме: "${examTopics.first.title}"');
+
+      // Распределяем задачи на 7 дней вперед
+      for (int day = 0; day < 7; day++) {
+        final dateStr =
+            DateFormat('yyyy-MM-dd').format(today.add(Duration(days: day)));
+        final topic = examTopics[day % examTopics.length];
+
+        newTasks.add(PlanTask(
+            id: '${DateTime.now().microsecondsSinceEpoch}_${day}_1',
+            examId: exam.id,
+            taskDate: dateStr,
+            type: 'theory',
+            content: 'Повторить тему: "${topic.title}"'));
+
+        // Добавляем карточки, если они есть и еще не выучены
+        final topicCards = widget.cards
+            .where((c) => c.topicId == topic.id && !c.isKnown)
+            .toList();
+        if (topicCards.isNotEmpty) {
+          newTasks.add(PlanTask(
+              id: '${DateTime.now().microsecondsSinceEpoch}_${day}_2',
+              examId: exam.id,
+              taskDate: dateStr,
+              type: 'cards',
+              content:
+                  'Повторить карточки (${topicCards.length} шт.) по теме "${topic.title}"'));
+        }
       }
     }
-    if (widget.cards.isNotEmpty) {
-      tasks.add('Повторить все карточки (${widget.cards.length} шт.)');
-    }
+
+    await StorageService.savePlan(newTasks);
+    widget.onReload();
     setState(() {
-      _planTasks = tasks;
-      _isGenerated = true;
+      _localPlan = newTasks;
     });
+    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+        content: Text('Новый план на неделю сгенерирован!'),
+        backgroundColor: Colors.green));
   }
 
   @override
   Widget build(BuildContext context) {
-    if (widget.exams.isEmpty) {
+    if (widget.exams.isEmpty)
       return const Center(
           child: Text('Сначала создайте экзамен во вкладке "Экзамены"',
               textAlign: TextAlign.center));
-    }
     final nextExam =
         widget.exams.reduce((a, b) => a.date.isBefore(b.date) ? a : b);
     final daysLeft = nextExam.date.difference(DateTime.now()).inDays;
+
+    final todayTasks =
+        _localPlan.where((t) => t.taskDate == _todayStr).toList();
 
     return Padding(
       padding: const EdgeInsets.all(16.0),
@@ -400,22 +502,6 @@ class _TodayScreenState extends State<TodayScreen> {
               value: daysLeft > 0 ? (1 - (daysLeft / 30)).clamp(0.0, 1.0) : 0,
               minHeight: 12,
               backgroundColor: Colors.grey[300]),
-          const SizedBox(height: 16),
-          Row(children: [
-            Expanded(
-                child: OutlinedButton.icon(
-                    icon: const Icon(Icons.list),
-                    label: const Text('Управление темами экзамена'),
-                    onPressed: () {
-                      Navigator.push(
-                          context,
-                          MaterialPageRoute(
-                              builder: (context) => TopicsListScreen(
-                                  exam: nextExam,
-                                  topics: widget.topics,
-                                  onReload: widget.onReload)));
-                    }))
-          ]),
           const Divider(height: 32),
           const Text('Задачи на сегодня:',
               style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
@@ -425,32 +511,41 @@ class _TodayScreenState extends State<TodayScreen> {
               decoration: BoxDecoration(
                   border: Border.all(color: Colors.grey),
                   borderRadius: BorderRadius.circular(8)),
-              child: !_isGenerated
+              child: todayTasks.isEmpty
                   ? const Center(
                       child: Text(
-                          'Нажмите "Сгенерировать план", чтобы составить задачи.'))
-                  : _planTasks.isEmpty
-                      ? const Center(
-                          child: Text('На сегодня задач нет. Отдыхайте!'))
-                      : ListView.builder(
-                          itemCount: _planTasks.length,
-                          itemBuilder: (context, i) => ListTile(
-                              leading: const Icon(Icons.check_circle_outline),
-                              title: Text(_planTasks[i]))),
+                          'На сегодня задач нет.\nСгенерируйте новый план.'))
+                  : ListView.builder(
+                      itemCount: todayTasks.length,
+                      itemBuilder: (context, i) {
+                        final task = todayTasks[i];
+                        return CheckboxListTile(
+                          title: Text(task.content),
+                          value: task.isDone,
+                          onChanged: (val) async {
+                            await StorageService.updateTaskStatus(
+                                task.id, val!);
+                            task.isDone = val;
+                            setState(() {});
+                          },
+                        );
+                      },
+                    ),
             ),
           ),
           const SizedBox(height: 16),
           SizedBox(
-              width: double.infinity,
-              height: 50,
-              child: ElevatedButton(
-                  style: ElevatedButton.styleFrom(
-                      backgroundColor: const Color(0xFF4FACE5),
-                      foregroundColor: Colors.black),
-                  onPressed: _generatePlan,
-                  child: const Text('Сгенерировать план',
-                      style: TextStyle(
-                          fontSize: 16, fontWeight: FontWeight.bold)))),
+            width: double.infinity,
+            height: 50,
+            child: ElevatedButton(
+              style: ElevatedButton.styleFrom(
+                  backgroundColor: const Color(0xFF4FACE5),
+                  foregroundColor: Colors.black),
+              onPressed: _generatePlan,
+              child: const Text('Сгенерировать план на неделю',
+                  style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+            ),
+          )
         ],
       ),
     );
@@ -577,7 +672,7 @@ class _ExamFormScreenState extends State<ExamFormScreen> {
                           : DateFormat('dd.MM.yyyy').format(_date!)))),
               const SizedBox(height: 16),
               DropdownButtonFormField<String>(
-                  initialValue: _format,
+                  value: _format,
                   decoration: const InputDecoration(
                       labelText: 'Формат экзамена',
                       border: OutlineInputBorder()),
@@ -673,7 +768,7 @@ class _TopicsListScreenState extends State<TopicsListScreen> {
                   children: [
                     Expanded(
                         child: DropdownButtonFormField<int>(
-                            initialValue: editImp,
+                            value: editImp,
                             decoration:
                                 const InputDecoration(labelText: 'Важность'),
                             items: [1, 2, 3, 4, 5]
@@ -685,7 +780,7 @@ class _TopicsListScreenState extends State<TopicsListScreen> {
                     const SizedBox(width: 16),
                     Expanded(
                         child: DropdownButtonFormField<int>(
-                            initialValue: editDiff,
+                            value: editDiff,
                             decoration:
                                 const InputDecoration(labelText: 'Сложность'),
                             items: [1, 2, 3, 4, 5]
@@ -812,7 +907,7 @@ class _TopicsListScreenState extends State<TopicsListScreen> {
                   children: [
                     Expanded(
                         child: DropdownButtonFormField<int>(
-                            initialValue: _imp,
+                            value: _imp,
                             decoration:
                                 const InputDecoration(labelText: 'Важность'),
                             items: [1, 2, 3, 4, 5]
@@ -823,7 +918,7 @@ class _TopicsListScreenState extends State<TopicsListScreen> {
                     const SizedBox(width: 16),
                     Expanded(
                         child: DropdownButtonFormField<int>(
-                            initialValue: _diff,
+                            value: _diff,
                             decoration:
                                 const InputDecoration(labelText: 'Сложность'),
                             items: [1, 2, 3, 4, 5]
@@ -852,7 +947,7 @@ class _TopicsListScreenState extends State<TopicsListScreen> {
 }
 
 // ==========================================
-// ЭКРАН 3: КАРТОЧКИ
+// ЭКРАН 3: КАРТОЧКИ (С ПРОГРЕССОМ)
 // ==========================================
 class CardsScreen extends StatefulWidget {
   final List<Flashcard> cards;
@@ -898,7 +993,9 @@ class _CardsScreenState extends State<CardsScreen> {
                         context,
                         MaterialPageRoute(
                             builder: (context) => ReviewScreen(
-                                cards: _localCards, title: 'Все карточки')));
+                                cards: _localCards,
+                                title: 'Все карточки',
+                                onReload: widget.onReload)));
                   }),
               const Divider(),
               ...widget.exams.map((exam) {
@@ -921,26 +1018,8 @@ class _CardsScreenState extends State<CardsScreen> {
                           MaterialPageRoute(
                               builder: (context) => ReviewScreen(
                                   cards: examCards,
-                                  title: 'Экзамен: ${exam.subject}')));
-                    });
-              }),
-              const Divider(),
-              ...widget.topics.map((topic) {
-                final topicCards =
-                    _localCards.where((c) => c.topicId == topic.id).toList();
-                if (topicCards.isEmpty) return const SizedBox.shrink();
-                return ListTile(
-                    leading: const Icon(Icons.topic),
-                    title: Text('Тема: ${topic.title}'),
-                    subtitle: Text('${topicCards.length} карточек'),
-                    onTap: () {
-                      Navigator.pop(context);
-                      Navigator.push(
-                          context,
-                          MaterialPageRoute(
-                              builder: (context) => ReviewScreen(
-                                  cards: topicCards,
-                                  title: 'Тема: ${topic.title}')));
+                                  title: 'Экзамен: ${exam.subject}',
+                                  onReload: widget.onReload)));
                     });
               }),
             ],
@@ -976,7 +1055,9 @@ class _CardsScreenState extends State<CardsScreen> {
                   id: card.id,
                   topicId: card.topicId,
                   question: qCtrl.text,
-                  answer: aCtrl.text);
+                  answer: aCtrl.text,
+                  isKnown: card.isKnown,
+                  lastReviewed: card.lastReviewed);
               await StorageService.saveCard(updatedCard);
               widget.onReload();
               setState(() {
@@ -1003,27 +1084,109 @@ class _CardsScreenState extends State<CardsScreen> {
 
   @override
   Widget build(BuildContext context) {
+    // Расчет общего прогресса
+    final totalCards = _localCards.length;
+    final knownCards = _localCards.where((c) => c.isKnown).length;
+    final progress = totalCards == 0 ? 0.0 : knownCards / totalCards;
+
     return Scaffold(
-      body: _localCards.isEmpty
-          ? const Center(child: Text('Нет карточек. Создайте первую!'))
-          : ListView.builder(
-              itemCount: _localCards.length,
-              itemBuilder: (context, i) => Card(
-                margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-                child: ListTile(
-                  title: Text(_localCards[i].question),
-                  subtitle: Text('Ответ: ${_localCards[i].answer}'),
-                  trailing: Row(mainAxisSize: MainAxisSize.min, children: [
-                    IconButton(
-                        icon: const Icon(Icons.edit, color: Colors.blue),
-                        onPressed: () => _editCard(_localCards[i])),
-                    IconButton(
-                        icon: const Icon(Icons.delete, color: Colors.red),
-                        onPressed: () => _deleteCard(_localCards[i]))
-                  ]),
+      body: Column(
+        children: [
+          // ШКАЛА ПРОГРЕССА
+          Container(
+            padding: const EdgeInsets.all(16),
+            decoration: BoxDecoration(
+                color: Colors.blue.withOpacity(0.1),
+                border: const Border(bottom: BorderSide(color: Colors.blue))),
+            child: Column(
+              children: [
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    const Text('Общий прогресс изучения:',
+                        style: TextStyle(fontWeight: FontWeight.bold)),
+                    Text('$knownCards / $totalCards',
+                        style: const TextStyle(fontWeight: FontWeight.bold)),
+                  ],
                 ),
-              ),
+                const SizedBox(height: 8),
+                LinearProgressIndicator(
+                    value: progress,
+                    minHeight: 10,
+                    backgroundColor: Colors.grey[300],
+                    color: Colors.green),
+                const SizedBox(height: 8),
+                // Прогресс по экзаменам
+                ...widget.exams.map((exam) {
+                  final examTopicIds = widget.topics
+                      .where((t) => t.examId == exam.id)
+                      .map((t) => t.id)
+                      .toSet();
+                  final examCards = _localCards
+                      .where((c) => examTopicIds.contains(c.topicId))
+                      .toList();
+                  if (examCards.isEmpty) return const SizedBox.shrink();
+                  final examKnown = examCards.where((c) => c.isKnown).length;
+                  final examProgress =
+                      examCards.isEmpty ? 0.0 : examKnown / examCards.length;
+                  return Padding(
+                    padding: const EdgeInsets.only(top: 4),
+                    child: Row(
+                      children: [
+                        Expanded(
+                            child: Text('${exam.subject}:',
+                                style: const TextStyle(fontSize: 12))),
+                        SizedBox(
+                            width: 100,
+                            child: LinearProgressIndicator(
+                                value: examProgress,
+                                minHeight: 6,
+                                backgroundColor: Colors.grey[300],
+                                color: Colors.green)),
+                        const SizedBox(width: 8),
+                        Text('$examKnown/${examCards.length}',
+                            style: const TextStyle(fontSize: 12)),
+                      ],
+                    ),
+                  );
+                }),
+              ],
             ),
+          ),
+
+          Expanded(
+            child: _localCards.isEmpty
+                ? const Center(child: Text('Нет карточек. Создайте первую!'))
+                : ListView.builder(
+                    itemCount: _localCards.length,
+                    itemBuilder: (context, i) => Card(
+                      margin: const EdgeInsets.symmetric(
+                          horizontal: 16, vertical: 4),
+                      child: ListTile(
+                        title: Text(_localCards[i].question,
+                            style: TextStyle(
+                                decoration: _localCards[i].isKnown
+                                    ? TextDecoration.lineThrough
+                                    : null,
+                                color: _localCards[i].isKnown
+                                    ? Colors.grey
+                                    : null)),
+                        subtitle: Text('Ответ: ${_localCards[i].answer}'),
+                        trailing:
+                            Row(mainAxisSize: MainAxisSize.min, children: [
+                          IconButton(
+                              icon: const Icon(Icons.edit, color: Colors.blue),
+                              onPressed: () => _editCard(_localCards[i])),
+                          IconButton(
+                              icon: const Icon(Icons.delete, color: Colors.red),
+                              onPressed: () => _deleteCard(_localCards[i]))
+                        ]),
+                      ),
+                    ),
+                  ),
+          ),
+        ],
+      ),
       floatingActionButton: Column(
         mainAxisAlignment: MainAxisAlignment.end,
         children: [
@@ -1102,7 +1265,7 @@ class _CardFormScreenState extends State<CardFormScreen> {
         child: Column(
           children: [
             DropdownButtonFormField<String>(
-                initialValue: _topicId,
+                value: _topicId,
                 decoration: const InputDecoration(
                     labelText: 'Тема', border: OutlineInputBorder()),
                 items: _topics
@@ -1136,7 +1299,12 @@ class _CardFormScreenState extends State<CardFormScreen> {
 class ReviewScreen extends StatefulWidget {
   final List<Flashcard> cards;
   final String title;
-  const ReviewScreen({super.key, required this.cards, required this.title});
+  final VoidCallback onReload;
+  const ReviewScreen(
+      {super.key,
+      required this.cards,
+      required this.title,
+      required this.onReload});
   @override
   State<ReviewScreen> createState() => _ReviewScreenState();
 }
@@ -1148,6 +1316,7 @@ class _ReviewScreenState extends State<ReviewScreen> {
   @override
   Widget build(BuildContext context) {
     if (_index >= widget.cards.length) {
+      widget.onReload();
       return Scaffold(
           appBar: AppBar(title: const Text('Готово')),
           body: const Center(child: Text('Повторение завершено!')));
@@ -1189,34 +1358,47 @@ class _ReviewScreenState extends State<ReviewScreen> {
                       onPressed: () => setState(() => _showAnswer = true),
                       child: const Text('Показать ответ')))
             else
-              Row(children: [
-                Expanded(
-                    child: SizedBox(
-                        height: 50,
-                        child: ElevatedButton(
-                            style: ElevatedButton.styleFrom(
-                                backgroundColor: Colors.red),
-                            onPressed: () => _next(),
-                            child: const Text('Не знаю',
-                                style: TextStyle(color: Colors.white))))),
-                const SizedBox(width: 16),
-                Expanded(
-                    child: SizedBox(
-                        height: 50,
-                        child: ElevatedButton(
-                            style: ElevatedButton.styleFrom(
-                                backgroundColor: Colors.green),
-                            onPressed: () => _next(),
-                            child: const Text('Знаю',
-                                style: TextStyle(color: Colors.white)))))
-              ]),
+              Row(
+                children: [
+                  Expanded(
+                      child: SizedBox(
+                          height: 50,
+                          child: ElevatedButton(
+                              style: ElevatedButton.styleFrom(
+                                  backgroundColor: Colors.red),
+                              onPressed: () => _next(false),
+                              child: const Text('Не знаю',
+                                  style: TextStyle(color: Colors.white))))),
+                  const SizedBox(width: 16),
+                  Expanded(
+                      child: SizedBox(
+                          height: 50,
+                          child: ElevatedButton(
+                              style: ElevatedButton.styleFrom(
+                                  backgroundColor: Colors.green),
+                              onPressed: () => _next(true),
+                              child: const Text('Знаю',
+                                  style: TextStyle(color: Colors.white))))),
+                ],
+              ),
           ],
         ),
       ),
     );
   }
 
-  void _next() {
+  void _next(bool isKnown) async {
+    final card = widget.cards[_index];
+    // ОБНОВЛЯЕМ СТАТУС КАРТОЧКИ В БАЗЕ
+    final updatedCard = Flashcard(
+        id: card.id,
+        topicId: card.topicId,
+        question: card.question,
+        answer: card.answer,
+        isKnown: isKnown,
+        lastReviewed: DateTime.now().toIso8601String());
+    await StorageService.saveCard(updatedCard);
+
     setState(() {
       _showAnswer = false;
       _index++;
@@ -1404,7 +1586,7 @@ class _TestFormScreenState extends State<TestFormScreen> {
                     controller: dCtrl,
                     decoration: const InputDecoration(labelText: 'Вариант Г')),
                 DropdownButtonFormField<String>(
-                    initialValue: correct,
+                    value: correct,
                     decoration:
                         const InputDecoration(labelText: 'Правильный ответ'),
                     items: ['A', 'Б', 'В', 'Г']
@@ -1495,7 +1677,7 @@ class _TestFormScreenState extends State<TestFormScreen> {
                     labelText: 'Название теста', border: OutlineInputBorder())),
             const SizedBox(height: 16),
             DropdownButtonFormField<String>(
-                initialValue: _examId,
+                value: _examId,
                 decoration: const InputDecoration(
                     labelText: 'Экзамен', border: OutlineInputBorder()),
                 items: widget.exams
@@ -1579,11 +1761,10 @@ class _TestRunScreenState extends State<TestRunScreen> {
                     onPressed: _answers[_index] == null
                         ? null
                         : () {
-                            if (_index < widget.questions.length - 1) {
+                            if (_index < widget.questions.length - 1)
                               setState(() => _index++);
-                            } else {
+                            else
                               _finish();
-                            }
                           },
                     child: Text(_index < widget.questions.length - 1
                         ? 'Далее'
@@ -1598,11 +1779,10 @@ class _TestRunScreenState extends State<TestRunScreen> {
     int correct = 0;
     List<Question> errors = [];
     for (int i = 0; i < widget.questions.length; i++) {
-      if (_answers[i] == widget.questions[i].correctAnswer) {
+      if (_answers[i] == widget.questions[i].correctAnswer)
         correct++;
-      } else {
+      else
         errors.add(widget.questions[i]);
-      }
     }
     Navigator.pushReplacement(
         context,
@@ -1707,7 +1887,7 @@ class SettingsScreen extends StatelessWidget {
       builder: (context) => AlertDialog(
         title: const Text('Очистить все данные?'),
         content: const Text(
-            'Все экзамены, темы, карточки и тесты будут безвозвратно удалены.'),
+            'Все экзамены, темы, карточки, тесты и планы будут безвозвратно удалены.'),
         actions: [
           TextButton(
               onPressed: () => Navigator.pop(context),
