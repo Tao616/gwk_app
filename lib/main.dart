@@ -437,7 +437,6 @@ class _TodayScreenState extends State<TodayScreen> {
       examTopics.sort((a, b) =>
           (b.importance + b.difficulty).compareTo(a.importance + a.difficulty));
 
-      // Распределяем задачи на 7 дней вперед
       for (int day = 0; day < 7; day++) {
         final dateStr =
             DateFormat('yyyy-MM-dd').format(today.add(Duration(days: day)));
@@ -450,7 +449,6 @@ class _TodayScreenState extends State<TodayScreen> {
             type: 'theory',
             content: 'Повторить тему: "${topic.title}"'));
 
-        // Добавляем карточки, если они есть и еще не выучены
         final topicCards = widget.cards
             .where((c) => c.topicId == topic.id && !c.isKnown)
             .toList();
@@ -553,7 +551,7 @@ class _TodayScreenState extends State<TodayScreen> {
 }
 
 // ==========================================
-// ЭКРАН 2: ЭКЗАМЕНЫ
+// ЭКРАН 2: ЭКЗАМЕНЫ (Кнопка по центру)
 // ==========================================
 class ExamsScreen extends StatelessWidget {
   final List<Exam> exams;
@@ -569,7 +567,7 @@ class ExamsScreen extends StatelessWidget {
   Widget build(BuildContext context) {
     return Scaffold(
       body: exams.isEmpty
-          ? const Center(child: Text('Нет экзаменов. Нажмите «+»'))
+          ? const Center(child: Text('Нет экзаменов. Нажмите «Добавить»'))
           : ListView.builder(
               itemCount: exams.length,
               itemBuilder: (context, i) {
@@ -595,15 +593,19 @@ class ExamsScreen extends StatelessWidget {
                     ));
               },
             ),
-      floatingActionButton: FloatingActionButton(
-          onPressed: () async {
-            await Navigator.push(
-                context,
-                MaterialPageRoute(
-                    builder: (context) => const ExamFormScreen()));
-            onReload();
-          },
-          child: const Icon(Icons.add)),
+      floatingActionButtonLocation: FloatingActionButtonLocation.centerFloat,
+      floatingActionButton: FloatingActionButton.extended(
+        heroTag: 'add_exam',
+        onPressed: () async {
+          await Navigator.push(context,
+              MaterialPageRoute(builder: (context) => const ExamFormScreen()));
+          onReload();
+        },
+        icon: const Icon(Icons.add),
+        label: const Text('Добавить'),
+        backgroundColor: const Color(0xFF4FACE5),
+        foregroundColor: Colors.black,
+      ),
     );
   }
 }
@@ -947,7 +949,7 @@ class _TopicsListScreenState extends State<TopicsListScreen> {
 }
 
 // ==========================================
-// ЭКРАН 3: КАРТОЧКИ (С ПРОГРЕССОМ)
+// ЭКРАН 3: КАРТОЧКИ (Прогресс + Кнопки по центру + Повторение по темам)
 // ==========================================
 class CardsScreen extends StatefulWidget {
   final List<Flashcard> cards;
@@ -973,6 +975,13 @@ class _CardsScreenState extends State<CardsScreen> {
     _localCards = List.from(widget.cards);
   }
 
+  // Обновление локального списка после прохождения
+  void _refreshList() {
+    setState(() {
+      _localCards = List.from(widget.cards);
+    });
+  }
+
   void _startReview() {
     if (_localCards.isEmpty) return;
     showDialog(
@@ -995,7 +1004,10 @@ class _CardsScreenState extends State<CardsScreen> {
                             builder: (context) => ReviewScreen(
                                 cards: _localCards,
                                 title: 'Все карточки',
-                                onReload: widget.onReload)));
+                                onReload: () {
+                                  widget.onReload();
+                                  _refreshList();
+                                })));
                   }),
               const Divider(),
               ...widget.exams.map((exam) {
@@ -1019,7 +1031,34 @@ class _CardsScreenState extends State<CardsScreen> {
                               builder: (context) => ReviewScreen(
                                   cards: examCards,
                                   title: 'Экзамен: ${exam.subject}',
-                                  onReload: widget.onReload)));
+                                  onReload: () {
+                                    widget.onReload();
+                                    _refreshList();
+                                  })));
+                    });
+              }),
+              const Divider(),
+              // ВОЗВРАЩЕНО ПОВТОРЕНИЕ ПО ТЕМАМ
+              ...widget.topics.map((topic) {
+                final topicCards =
+                    _localCards.where((c) => c.topicId == topic.id).toList();
+                if (topicCards.isEmpty) return const SizedBox.shrink();
+                return ListTile(
+                    leading: const Icon(Icons.topic),
+                    title: Text('Тема: ${topic.title}'),
+                    subtitle: Text('${topicCards.length} карточек'),
+                    onTap: () {
+                      Navigator.pop(context);
+                      Navigator.push(
+                          context,
+                          MaterialPageRoute(
+                              builder: (context) => ReviewScreen(
+                                  cards: topicCards,
+                                  title: 'Тема: ${topic.title}',
+                                  onReload: () {
+                                    widget.onReload();
+                                    _refreshList();
+                                  })));
                     });
               }),
             ],
@@ -1084,7 +1123,6 @@ class _CardsScreenState extends State<CardsScreen> {
 
   @override
   Widget build(BuildContext context) {
-    // Расчет общего прогресса
     final totalCards = _localCards.length;
     final knownCards = _localCards.where((c) => c.isKnown).length;
     final progress = totalCards == 0 ? 0.0 : knownCards / totalCards;
@@ -1187,16 +1225,19 @@ class _CardsScreenState extends State<CardsScreen> {
           ),
         ],
       ),
-      floatingActionButton: Column(
-        mainAxisAlignment: MainAxisAlignment.end,
+      floatingActionButtonLocation: FloatingActionButtonLocation.centerFloat,
+      floatingActionButton: Row(
+        mainAxisAlignment: MainAxisAlignment.center,
         children: [
           FloatingActionButton.extended(
-              heroTag: 'review',
-              onPressed: _startReview,
-              label: const Text('Повторение'),
-              icon: const Icon(Icons.play_arrow)),
-          const SizedBox(height: 16),
-          FloatingActionButton(
+            heroTag: 'review',
+            onPressed: _startReview,
+            label: const Text('Повторить'),
+            icon: const Icon(Icons.play_arrow),
+            backgroundColor: Colors.green,
+          ),
+          const SizedBox(width: 16),
+          FloatingActionButton.extended(
             heroTag: 'add',
             onPressed: () async {
               if (widget.topics.isEmpty) {
@@ -1215,7 +1256,10 @@ class _CardsScreenState extends State<CardsScreen> {
                 widget.onReload();
               }
             },
-            child: const Icon(Icons.add),
+            label: const Text('Добавить'),
+            icon: const Icon(Icons.add),
+            backgroundColor: const Color(0xFF4FACE5),
+            foregroundColor: Colors.black,
           ),
         ],
       ),
@@ -1389,7 +1433,6 @@ class _ReviewScreenState extends State<ReviewScreen> {
 
   void _next(bool isKnown) async {
     final card = widget.cards[_index];
-    // ОБНОВЛЯЕМ СТАТУС КАРТОЧКИ В БАЗЕ
     final updatedCard = Flashcard(
         id: card.id,
         topicId: card.topicId,
@@ -1407,7 +1450,7 @@ class _ReviewScreenState extends State<ReviewScreen> {
 }
 
 // ==========================================
-// ЭКРАН 4: ТЕСТЫ
+// ЭКРАН 4: ТЕСТЫ (Кнопка по центру)
 // ==========================================
 class TestsScreen extends StatefulWidget {
   final List<TestModel> tests;
@@ -1462,7 +1505,7 @@ class _TestsScreenState extends State<TestsScreen> {
   Widget build(BuildContext context) {
     return Scaffold(
       body: _localTests.isEmpty
-          ? const Center(child: Text('Нет тестов. Нажмите «+», чтобы создать.'))
+          ? const Center(child: Text('Нет тестов. Нажмите «Добавить»'))
           : ListView.builder(
               itemCount: _localTests.length,
               itemBuilder: (context, i) {
@@ -1504,7 +1547,9 @@ class _TestsScreenState extends State<TestsScreen> {
                 );
               },
             ),
-      floatingActionButton: FloatingActionButton(
+      floatingActionButtonLocation: FloatingActionButtonLocation.centerFloat,
+      floatingActionButton: FloatingActionButton.extended(
+        heroTag: 'add_test',
         onPressed: () async {
           if (widget.exams.isEmpty) {
             ScaffoldMessenger.of(context).showSnackBar(
@@ -1522,7 +1567,10 @@ class _TestsScreenState extends State<TestsScreen> {
             widget.onReload();
           }
         },
-        child: const Icon(Icons.add),
+        icon: const Icon(Icons.add),
+        label: const Text('Добавить'),
+        backgroundColor: const Color(0xFF4FACE5),
+        foregroundColor: Colors.black,
       ),
     );
   }
