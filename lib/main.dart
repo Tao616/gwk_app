@@ -291,7 +291,6 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> {
     Navigator.pop(context);
   }
 
-  // РАБОЧИЙ ВЫХОД ИЗ ПРИЛОЖЕНИЯ
   void _exitApp() {
     if (Platform.isWindows ||
         Platform.isLinux ||
@@ -316,6 +315,7 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> {
     ];
     final screens = [
       TodayScreen(
+          key: ValueKey('today_${plan.length}_${cards.length}'),
           exams: exams,
           topics: topics,
           cards: cards,
@@ -323,7 +323,12 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> {
           onReload: _loadData),
       ExamsScreen(exams: exams, topics: topics, onReload: _loadData),
       CardsScreen(
-          cards: cards, topics: topics, exams: exams, onReload: _loadData),
+          key: ValueKey(
+              'cards_${cards.length}_${cards.where((c) => c.isKnown).length}'),
+          cards: cards,
+          topics: topics,
+          exams: exams,
+          onReload: _loadData),
       TestsScreen(tests: tests, exams: exams, onReload: _loadData),
       const Center(child: Text('Профиль пользователя (в разработке)')),
       SettingsScreen(onReload: _loadData),
@@ -415,7 +420,18 @@ class _TodayScreenState extends State<TodayScreen> {
   @override
   void initState() {
     super.initState();
-    _localPlan = widget.plan;
+    _localPlan = List.from(widget.plan);
+  }
+
+  @override
+  void didUpdateWidget(covariant TodayScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    // Обновляем локальный список, если глобальный обновился
+    if (widget.plan != oldWidget.plan) {
+      setState(() {
+        _localPlan = List.from(widget.plan);
+      });
+    }
   }
 
   void _generatePlan() async {
@@ -474,7 +490,6 @@ class _TodayScreenState extends State<TodayScreen> {
         backgroundColor: Colors.green));
   }
 
-  // КНОПКА "ВЫПОЛНИТЬ ВСЁ"
   void _completeAll() async {
     final todayTasks =
         _localPlan.where((t) => t.taskDate == _todayStr).toList();
@@ -549,7 +564,6 @@ class _TodayScreenState extends State<TodayScreen> {
             ),
           ),
           const SizedBox(height: 16),
-          // Кнопка "Выполнить всё"
           if (todayTasks.isNotEmpty && !allDone)
             SizedBox(
               width: double.infinity,
@@ -731,7 +745,7 @@ class _ExamFormScreenState extends State<ExamFormScreen> {
 }
 
 // ==========================================
-// ЭКРАН ТЕМ
+// ЭКРАН ТЕМ (С РАЗВОРОТОМ ТЕКСТА)
 // ==========================================
 class TopicsListScreen extends StatefulWidget {
   final Exam exam;
@@ -752,6 +766,7 @@ class _TopicsListScreenState extends State<TopicsListScreen> {
   int _imp = 3;
   int _diff = 3;
   late List<Topic> _localTopics;
+  Set<String> _expandedTopics = {}; // Для отслеживания развернутых тем
 
   @override
   void initState() {
@@ -798,7 +813,8 @@ class _TopicsListScreenState extends State<TopicsListScreen> {
                     decoration: const InputDecoration(labelText: 'Название')),
                 TextField(
                     controller: editDescCtrl,
-                    decoration: const InputDecoration(labelText: 'Описание')),
+                    decoration: const InputDecoration(labelText: 'Описание'),
+                    maxLines: 5),
                 const SizedBox(height: 8),
                 Row(
                   children: [
@@ -879,38 +895,89 @@ class _TopicsListScreenState extends State<TopicsListScreen> {
                 ? const Center(child: Text('Нет тем. Добавьте первую ниже.'))
                 : ListView.builder(
                     itemCount: _localTopics.length,
-                    itemBuilder: (context, i) => Card(
-                      margin: const EdgeInsets.symmetric(
-                          horizontal: 16, vertical: 8),
-                      child: ListTile(
-                        title: Text(_localTopics[i].title,
-                            style:
-                                const TextStyle(fontWeight: FontWeight.bold)),
-                        subtitle: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            if (_localTopics[i].description.isNotEmpty)
-                              Padding(
-                                  padding: const EdgeInsets.only(bottom: 4),
-                                  child: Text(_localTopics[i].description,
+                    itemBuilder: (context, i) {
+                      final topic = _localTopics[i];
+                      final isExpanded = _expandedTopics.contains(topic.id);
+                      return Card(
+                        margin: const EdgeInsets.symmetric(
+                            horizontal: 16, vertical: 8),
+                        child: Padding(
+                          padding: const EdgeInsets.all(12.0),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Row(
+                                mainAxisAlignment:
+                                    MainAxisAlignment.spaceBetween,
+                                children: [
+                                  Expanded(
+                                      child: Text(topic.title,
+                                          style: const TextStyle(
+                                              fontWeight: FontWeight.bold,
+                                              fontSize: 16))),
+                                  Row(
+                                    children: [
+                                      IconButton(
+                                          icon: const Icon(Icons.edit,
+                                              color: Colors.blue),
+                                          onPressed: () => _editTopic(topic)),
+                                      IconButton(
+                                          icon: const Icon(Icons.delete,
+                                              color: Colors.red),
+                                          onPressed: () => _deleteTopic(topic)),
+                                    ],
+                                  )
+                                ],
+                              ),
+                              const SizedBox(height: 4),
+                              if (topic.description.isNotEmpty)
+                                Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      topic.description,
+                                      maxLines: isExpanded ? null : 2,
+                                      overflow: isExpanded
+                                          ? TextOverflow.visible
+                                          : TextOverflow.ellipsis,
                                       style: const TextStyle(
                                           fontStyle: FontStyle.italic,
-                                          color: Colors.grey))),
-                            Text(
-                                'Важность: ${_localTopics[i].importance} | Сложность: ${_localTopics[i].difficulty}'),
-                          ],
+                                          color: Colors.grey),
+                                    ),
+                                    if (topic.description.length >
+                                        50) // Примерная проверка на длинный текст
+                                      TextButton(
+                                        style: TextButton.styleFrom(
+                                            padding: EdgeInsets.zero,
+                                            minimumSize: const Size(50, 20)),
+                                        onPressed: () {
+                                          setState(() {
+                                            if (isExpanded) {
+                                              _expandedTopics.remove(topic.id);
+                                            } else {
+                                              _expandedTopics.add(topic.id);
+                                            }
+                                          });
+                                        },
+                                        child: Text(
+                                            isExpanded
+                                                ? 'Свернуть'
+                                                : 'Развернуть',
+                                            style: const TextStyle(
+                                                color: Colors.blue)),
+                                      ),
+                                  ],
+                                ),
+                              const SizedBox(height: 8),
+                              Text(
+                                  'Важность: ${topic.importance} | Сложность: ${topic.difficulty}',
+                                  style: const TextStyle(
+                                      fontWeight: FontWeight.w500)),
+                            ],
+                          ),
                         ),
-                        trailing:
-                            Row(mainAxisSize: MainAxisSize.min, children: [
-                          IconButton(
-                              icon: const Icon(Icons.edit, color: Colors.blue),
-                              onPressed: () => _editTopic(_localTopics[i])),
-                          IconButton(
-                              icon: const Icon(Icons.delete, color: Colors.red),
-                              onPressed: () => _deleteTopic(_localTopics[i]))
-                        ]),
-                      ),
-                    ),
+                      );
+                    },
                   ),
           ),
           Container(
@@ -933,8 +1000,9 @@ class _TopicsListScreenState extends State<TopicsListScreen> {
                 const SizedBox(height: 8),
                 TextField(
                     controller: _descCtrl,
+                    maxLines: 3,
                     decoration: const InputDecoration(
-                        labelText: 'Описание (необязательно)',
+                        labelText: 'Описание (можно писать много)',
                         filled: true,
                         fillColor: Colors.white,
                         border: OutlineInputBorder())),
@@ -1009,7 +1077,19 @@ class _CardsScreenState extends State<CardsScreen> {
     _localCards = List.from(widget.cards);
   }
 
+  @override
+  void didUpdateWidget(covariant CardsScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.cards != oldWidget.cards) {
+      setState(() {
+        _localCards = List.from(widget.cards);
+      });
+    }
+  }
+
+  // Принудительное обновление после прохождения
   void _refreshList() {
+    widget.onReload();
     setState(() {
       _localCards = List.from(widget.cards);
     });
@@ -1037,10 +1117,7 @@ class _CardsScreenState extends State<CardsScreen> {
                             builder: (context) => ReviewScreen(
                                 cards: _localCards,
                                 title: 'Все карточки',
-                                onReload: () {
-                                  widget.onReload();
-                                  _refreshList();
-                                })));
+                                onReload: _refreshList)));
                   }),
               const Divider(),
               ...widget.exams.map((exam) {
@@ -1064,10 +1141,7 @@ class _CardsScreenState extends State<CardsScreen> {
                               builder: (context) => ReviewScreen(
                                   cards: examCards,
                                   title: 'Экзамен: ${exam.subject}',
-                                  onReload: () {
-                                    widget.onReload();
-                                    _refreshList();
-                                  })));
+                                  onReload: _refreshList)));
                     });
               }),
               const Divider(),
@@ -1087,10 +1161,7 @@ class _CardsScreenState extends State<CardsScreen> {
                               builder: (context) => ReviewScreen(
                                   cards: topicCards,
                                   title: 'Тема: ${topic.title}',
-                                  onReload: () {
-                                    widget.onReload();
-                                    _refreshList();
-                                  })));
+                                  onReload: _refreshList)));
                     });
               }),
             ],
@@ -1388,7 +1459,7 @@ class _ReviewScreenState extends State<ReviewScreen> {
   @override
   Widget build(BuildContext context) {
     if (_index >= widget.cards.length) {
-      widget.onReload();
+      widget.onReload(); // Мгновенное обновление шкалы на экране карточек
       return Scaffold(
           appBar: AppBar(title: const Text('Готово')),
           body: const Center(child: Text('Повторение завершено!')));
@@ -1459,7 +1530,6 @@ class _ReviewScreenState extends State<ReviewScreen> {
     );
   }
 
-  // ИСПРАВЛЕНА ЛОГИКА: isKnown = true (Знаю) / isKnown = false (Не знаю)
   void _next(bool isKnown) async {
     final card = widget.cards[_index];
     final updatedCard = Flashcard(
