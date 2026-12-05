@@ -389,7 +389,7 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> {
 }
 
 // ==========================================
-// ЭКРАН 1: СЕГОДНЯ (УМНЫЙ ПЛАН)
+// ЭКРАН 1: СЕГОДНЯ (С КНОПКОЙ "ВЫПОЛНИТЬ ВСЁ")
 // ==========================================
 class TodayScreen extends StatefulWidget {
   final List<Exam> exams;
@@ -474,6 +474,22 @@ class _TodayScreenState extends State<TodayScreen> {
         backgroundColor: Colors.green));
   }
 
+  // КНОПКА "ВЫПОЛНИТЬ ВСЁ"
+  void _completeAll() async {
+    final todayTasks =
+        _localPlan.where((t) => t.taskDate == _todayStr).toList();
+    for (var task in todayTasks) {
+      if (!task.isDone) {
+        await StorageService.updateTaskStatus(task.id, true);
+        task.isDone = true;
+      }
+    }
+    setState(() {});
+    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+        content: Text('Все задачи на сегодня выполнены!'),
+        backgroundColor: Colors.green));
+  }
+
   @override
   Widget build(BuildContext context) {
     if (widget.exams.isEmpty)
@@ -486,6 +502,7 @@ class _TodayScreenState extends State<TodayScreen> {
 
     final todayTasks =
         _localPlan.where((t) => t.taskDate == _todayStr).toList();
+    final allDone = todayTasks.isNotEmpty && todayTasks.every((t) => t.isDone);
 
     return Padding(
       padding: const EdgeInsets.all(16.0),
@@ -532,6 +549,23 @@ class _TodayScreenState extends State<TodayScreen> {
             ),
           ),
           const SizedBox(height: 16),
+          // Кнопка "Выполнить всё"
+          if (todayTasks.isNotEmpty && !allDone)
+            SizedBox(
+              width: double.infinity,
+              height: 50,
+              child: OutlinedButton.icon(
+                icon: const Icon(Icons.done_all),
+                label: const Text('Выполнить всё',
+                    style:
+                        TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+                onPressed: _completeAll,
+                style: OutlinedButton.styleFrom(
+                    foregroundColor: Colors.green,
+                    side: const BorderSide(color: Colors.green)),
+              ),
+            ),
+          const SizedBox(height: 8),
           SizedBox(
             width: double.infinity,
             height: 50,
@@ -551,7 +585,7 @@ class _TodayScreenState extends State<TodayScreen> {
 }
 
 // ==========================================
-// ЭКРАН 2: ЭКЗАМЕНЫ (Кнопка по центру)
+// ЭКРАН 2: ЭКЗАМЕНЫ
 // ==========================================
 class ExamsScreen extends StatelessWidget {
   final List<Exam> exams;
@@ -949,7 +983,7 @@ class _TopicsListScreenState extends State<TopicsListScreen> {
 }
 
 // ==========================================
-// ЭКРАН 3: КАРТОЧКИ (Прогресс + Кнопки по центру + Повторение по темам)
+// ЭКРАН 3: КАРТОЧКИ
 // ==========================================
 class CardsScreen extends StatefulWidget {
   final List<Flashcard> cards;
@@ -975,7 +1009,6 @@ class _CardsScreenState extends State<CardsScreen> {
     _localCards = List.from(widget.cards);
   }
 
-  // Обновление локального списка после прохождения
   void _refreshList() {
     setState(() {
       _localCards = List.from(widget.cards);
@@ -1038,7 +1071,6 @@ class _CardsScreenState extends State<CardsScreen> {
                     });
               }),
               const Divider(),
-              // ВОЗВРАЩЕНО ПОВТОРЕНИЕ ПО ТЕМАМ
               ...widget.topics.map((topic) {
                 final topicCards =
                     _localCards.where((c) => c.topicId == topic.id).toList();
@@ -1130,7 +1162,6 @@ class _CardsScreenState extends State<CardsScreen> {
     return Scaffold(
       body: Column(
         children: [
-          // ШКАЛА ПРОГРЕССА
           Container(
             padding: const EdgeInsets.all(16),
             decoration: BoxDecoration(
@@ -1154,7 +1185,6 @@ class _CardsScreenState extends State<CardsScreen> {
                     backgroundColor: Colors.grey[300],
                     color: Colors.green),
                 const SizedBox(height: 8),
-                // Прогресс по экзаменам
                 ...widget.exams.map((exam) {
                   final examTopicIds = widget.topics
                       .where((t) => t.examId == exam.id)
@@ -1191,7 +1221,6 @@ class _CardsScreenState extends State<CardsScreen> {
               ],
             ),
           ),
-
           Expanded(
             child: _localCards.isEmpty
                 ? const Center(child: Text('Нет карточек. Создайте первую!'))
@@ -1230,12 +1259,11 @@ class _CardsScreenState extends State<CardsScreen> {
         mainAxisAlignment: MainAxisAlignment.center,
         children: [
           FloatingActionButton.extended(
-            heroTag: 'review',
-            onPressed: _startReview,
-            label: const Text('Повторить'),
-            icon: const Icon(Icons.play_arrow),
-            backgroundColor: Colors.green,
-          ),
+              heroTag: 'review',
+              onPressed: _startReview,
+              label: const Text('Повторить'),
+              icon: const Icon(Icons.play_arrow),
+              backgroundColor: Colors.green),
           const SizedBox(width: 16),
           FloatingActionButton.extended(
             heroTag: 'add',
@@ -1431,6 +1459,7 @@ class _ReviewScreenState extends State<ReviewScreen> {
     );
   }
 
+  // ИСПРАВЛЕНА ЛОГИКА: isKnown = true (Знаю) / isKnown = false (Не знаю)
   void _next(bool isKnown) async {
     final card = widget.cards[_index];
     final updatedCard = Flashcard(
@@ -1450,7 +1479,7 @@ class _ReviewScreenState extends State<ReviewScreen> {
 }
 
 // ==========================================
-// ЭКРАН 4: ТЕСТЫ (Кнопка по центру)
+// ЭКРАН 4: ТЕСТЫ
 // ==========================================
 class TestsScreen extends StatefulWidget {
   final List<TestModel> tests;
